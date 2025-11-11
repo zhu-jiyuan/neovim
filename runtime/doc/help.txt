@@ -52,7 +52,7 @@ ABOUT NVIM				*reference_toc* *doc-file-list* *Q_ct*
 |quickref|		Overview of common commands
 |tutor|			30-minute interactive course for beginners
 |copying|		About copyrights
-|iccf|			Helping poor children in Uganda
+|Kuwasha|		Helping poor children in Uganda
 |sponsor|		Sponsor Vim development, become a registered Vim user
 |www|			Vim on the World Wide Web
 |bugs|			Where to send bug reports
@@ -112,7 +112,6 @@ API (EXTENSIBILITY/SCRIPTING/PLUGINS)
 |channel|		Nvim asynchronous IO
 |vimscript|		Vimscript reference
 |vimscript-functions|	Vimscript functions
-|testing.txt|		Vimscript testing functions
 |remote-plugin|		Nvim remote plugins
 |health|		Health checking
 
@@ -147,10 +146,10 @@ LANGUAGE SUPPORT
 |mbyte.txt|		Multibyte text support
 |mlang.txt|		Non-English language support
 |rileft.txt|		Right-to-left editing mode
-|arabic.txt|		Arabic language support and editing
-|hebrew.txt|		Hebrew language support and editing
-|russian.txt|		Russian language support and editing
-|vietnamese.txt|	Vietnamese language support and editing
+|l10n-arabic.txt|	Arabic language support and editing
+|l10n-hebrew.txt|	Hebrew language support and editing
+|l10n-russian.txt|	Russian language support and editing
+|l10n-vietnamese.txt|	Vietnamese language support and editing
 
 ------------------------------------------------------------------------------
 INTEROP
@@ -177,14 +176,8 @@ DEVELOPING NVIM
 |dev-vimpatch|		Merging patches from Vim
 
 Standard plugins ~
-						*standard-plugin-list*
-|pi_gzip.txt|		Reading and writing compressed files
-|pi_msgpack.txt|	msgpack utilities
-|pi_paren.txt|		Highlight matching parens
-|pi_spec.txt|		Filetype plugin to work with rpm spec files
-|pi_tar.txt|		Tar file explorer
-|pi_zip.txt|		Zip archive explorer
-|netrw|			Reading and writing files over a network
+
+See |standard-plugin-list|.
 
 Local additions ~
 							*local-additions*

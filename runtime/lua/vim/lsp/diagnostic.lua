@@ -5,7 +5,6 @@
 
 local lsp = vim.lsp
 local protocol = lsp.protocol
-local ms = protocol.Methods
 local util = lsp.util
 
 local api = vim.api
@@ -264,42 +263,42 @@ function M.on_diagnostic(error, result, ctx)
   if error ~= nil and error.code == protocol.ErrorCodes.ServerCancelled then
     if error.data == nil or error.data.retriggerRequest ~= false then
       local client = assert(lsp.get_client_by_id(ctx.client_id))
-      client:request(ctx.method, ctx.params)
+      ---@diagnostic disable-next-line: param-type-mismatch
+      client:request(ctx.method, ctx.params, nil, ctx.bufnr)
     end
     return
   end
 
-  if result == nil or result.kind == 'unchanged' then
+  if result == nil then
     return
   end
 
   local client_id = ctx.client_id
-  handle_diagnostics(ctx.params.textDocument.uri, client_id, result.items, true)
-
   local bufnr = assert(ctx.bufnr)
   local bufstate = bufstates[bufnr]
   bufstate.client_result_id[client_id] = result.resultId
-end
 
---- Clear push diagnostics and diagnostic cache.
----
---- Diagnostic producers should prefer |vim.diagnostic.reset()|. However,
---- this method signature is still used internally in some parts of the LSP
---- implementation so it's simply marked @private rather than @deprecated.
----
----@param client_id integer
----@param buffer_client_map table<integer, table<integer, table>> map of buffers to active clients
----@private
-function M.reset(client_id, buffer_client_map)
-  buffer_client_map = vim.deepcopy(buffer_client_map)
-  vim.schedule(function()
-    for bufnr, client_ids in pairs(buffer_client_map) do
-      if client_ids[client_id] then
-        local namespace = M.get_namespace(client_id, false)
-        vim.diagnostic.reset(namespace, bufnr)
-      end
+  if result.kind == 'unchanged' then
+    return
+  end
+
+  handle_diagnostics(ctx.params.textDocument.uri, client_id, result.items, true)
+
+  for uri, related_result in pairs(result.relatedDocuments or {}) do
+    if related_result.kind == 'full' then
+      handle_diagnostics(uri, client_id, related_result.items, true)
     end
-  end)
+
+    local related_bufnr = vim.uri_to_bufnr(uri)
+    local related_bufstate = bufstates[related_bufnr]
+      -- Create a new bufstate if it doesn't exist for the related document. This will not enable
+      -- diagnostic pulling by itself, but will allow previous result IDs to be passed correctly the
+      -- next time this buffer's diagnostics are pulled.
+      or { pull_kind = 'document', client_result_id = {} }
+    bufstates[related_bufnr] = related_bufstate
+
+    related_bufstate.client_result_id[client_id] = related_result.resultId
+  end
 end
 
 --- Get the diagnostics by line
@@ -364,7 +363,7 @@ local function refresh(bufnr, client_id, only_visible)
     return
   end
 
-  local method = ms.textDocument_diagnostic
+  local method = 'textDocument/diagnostic'
   local clients = lsp.get_clients({ bufnr = bufnr, method = method, id = client_id })
   local bufstate = bufstates[bufnr]
 
@@ -404,8 +403,8 @@ function M._enable(bufnr)
     buffer = bufnr,
     callback = function(opts)
       if
-        opts.data.method ~= ms.textDocument_didChange
-        and opts.data.method ~= ms.textDocument_didOpen
+        opts.data.method ~= 'textDocument/didChange'
+        and opts.data.method ~= 'textDocument/didOpen'
       then
         return
       end
@@ -431,7 +430,7 @@ function M._enable(bufnr)
   api.nvim_create_autocmd('LspDetach', {
     buffer = bufnr,
     callback = function(args)
-      local clients = lsp.get_clients({ bufnr = bufnr, method = ms.textDocument_diagnostic })
+      local clients = lsp.get_clients({ bufnr = bufnr, method = 'textDocument/diagnostic' })
 
       if
         not vim.iter(clients):any(function(c)
@@ -470,7 +469,7 @@ end
 --- Request workspace-wide diagnostics.
 --- @param opts vim.lsp.WorkspaceDiagnosticsOpts
 function M._workspace_diagnostics(opts)
-  local clients = lsp.get_clients({ method = ms.workspace_diagnostic, id = opts.client_id })
+  local clients = lsp.get_clients({ method = 'workspace/diagnostic', id = opts.client_id })
 
   --- @param error lsp.ResponseError?
   --- @param result lsp.WorkspaceDiagnosticReport
@@ -478,10 +477,10 @@ function M._workspace_diagnostics(opts)
   local function handler(error, result, ctx)
     -- Check for retrigger requests on cancellation errors.
     -- Unless `retriggerRequest` is explicitly disabled, try again.
-    if error ~= nil and error.code == lsp.protocol.ErrorCodes.ServerCancelled then
+    if error ~= nil and error.code == protocol.ErrorCodes.ServerCancelled then
       if error.data == nil or error.data.retriggerRequest ~= false then
         local client = assert(lsp.get_client_by_id(ctx.client_id))
-        client:request(ms.workspace_diagnostic, ctx.params, handler)
+        client:request('workspace/diagnostic', ctx.params, handler)
       end
       return
     end
@@ -512,7 +511,7 @@ function M._workspace_diagnostics(opts)
       previousResultIds = previous_result_ids(client.id),
     }
 
-    client:request(ms.workspace_diagnostic, params, handler)
+    client:request('workspace/diagnostic', params, handler)
   end
 end
 

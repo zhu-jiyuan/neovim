@@ -115,10 +115,6 @@ describe('vim.lsp.diagnostic', function()
     end)
   end)
 
-  after_each(function()
-    clear()
-  end)
-
   describe('vim.lsp.diagnostic.on_publish_diagnostics', function()
     it('correctly handles UTF-16 offsets', function()
       local line = 'All 💼 and no 🎉 makes Jack a dull 👦'
@@ -133,7 +129,7 @@ describe('vim.lsp.diagnostic', function()
         }, { client_id = client_id })
 
         local diags = vim.diagnostic.get(diagnostic_bufnr)
-        vim.lsp.stop_client(client_id)
+        vim.lsp.get_client_by_id(client_id):stop()
         vim.api.nvim_exec_autocmds('VimLeavePre', { modeline = false })
         return diags
       end)
@@ -215,7 +211,7 @@ describe('vim.lsp.diagnostic', function()
             diagnosticProvider = {},
           },
           handlers = {
-            [vim.lsp.protocol.Methods.textDocument_diagnostic] = function(_, params)
+            ['textDocument/diagnostic'] = function(_, params)
               _G.params = params
               _G.requests = _G.requests + 1
             end,
@@ -365,7 +361,7 @@ describe('vim.lsp.diagnostic', function()
       )
 
       exec_lua(function()
-        vim.lsp.stop_client(client_id)
+        vim.lsp.get_client_by_id(client_id):stop()
       end)
 
       eq(
@@ -377,9 +373,8 @@ describe('vim.lsp.diagnostic', function()
     end)
 
     it('keeps diagnostics when one client detaches and others still are attached', function()
-      local client_id2
       exec_lua(function()
-        client_id2 = vim.lsp.start({ name = 'dummy2', cmd = _G.server.cmd })
+        _G.client_id2 = vim.lsp.start({ name = 'dummy2', cmd = _G.server.cmd })
 
         vim.lsp.diagnostic.on_diagnostic(nil, {
           kind = 'full',
@@ -404,7 +399,7 @@ describe('vim.lsp.diagnostic', function()
       )
 
       exec_lua(function()
-        vim.lsp.stop_client(client_id2)
+        vim.lsp.get_client_by_id(_G.client_id2):stop()
       end)
 
       eq(
@@ -425,7 +420,7 @@ describe('vim.lsp.diagnostic', function()
             data = {},
             message = '',
           }, {}, {
-            method = vim.lsp.protocol.Methods.textDocument_diagnostic,
+            method = 'textDocument/diagnostic',
             client_id = client_id,
             bufnr = diagnostic_bufnr,
           })
@@ -442,7 +437,7 @@ describe('vim.lsp.diagnostic', function()
             data = { retriggerRequest = true },
             message = '',
           }, {}, {
-            method = vim.lsp.protocol.Methods.textDocument_diagnostic,
+            method = 'textDocument/diagnostic',
             client_id = client_id,
             bufnr = diagnostic_bufnr,
           })
@@ -459,7 +454,7 @@ describe('vim.lsp.diagnostic', function()
             data = { retriggerRequest = false },
             message = '',
           }, {}, {
-            method = vim.lsp.protocol.Methods.textDocument_diagnostic,
+            method = 'textDocument/diagnostic',
             client_id = client_id,
             bufnr = diagnostic_bufnr,
           })
@@ -470,6 +465,7 @@ describe('vim.lsp.diagnostic', function()
     end)
 
     it('requests with the `previousResultId`', function()
+      -- Full reports
       eq(
         'dummy_server',
         exec_lua(function()
@@ -480,7 +476,7 @@ describe('vim.lsp.diagnostic', function()
               _G.make_error('Pull Diagnostic', 4, 4, 4, 4),
             },
           }, {
-            method = vim.lsp.protocol.Methods.textDocument_diagnostic,
+            method = 'textDocument/diagnostic',
             params = {
               textDocument = { uri = fake_uri },
             },
@@ -490,13 +486,92 @@ describe('vim.lsp.diagnostic', function()
           vim.api.nvim_exec_autocmds('LspNotify', {
             buffer = diagnostic_bufnr,
             data = {
-              method = vim.lsp.protocol.Methods.textDocument_didChange,
+              method = 'textDocument/didChange',
               client_id = client_id,
             },
           })
           return _G.params.previousResultId
         end)
       )
+
+      -- Unchanged reports
+      eq(
+        'squidward',
+        exec_lua(function()
+          vim.lsp.diagnostic.on_diagnostic(nil, {
+            kind = 'unchanged',
+            resultId = 'squidward',
+          }, {
+            method = 'textDocument/diagnostic',
+            params = {
+              textDocument = { uri = fake_uri },
+            },
+            client_id = client_id,
+            bufnr = diagnostic_bufnr,
+          })
+          vim.api.nvim_exec_autocmds('LspNotify', {
+            buffer = diagnostic_bufnr,
+            data = {
+              method = 'textDocument/didChange',
+              client_id = client_id,
+            },
+          })
+          return _G.params.previousResultId
+        end)
+      )
+    end)
+
+    it('handles relatedDocuments diagnostics', function()
+      local fake_uri_2 = 'file:///fake/uri2'
+      ---@type vim.Diagnostic[], vim.Diagnostic[], string?
+      local diagnostics, related_diagnostics, relatedPreviousResultId = exec_lua(function()
+        local second_buf = vim.uri_to_bufnr(fake_uri_2)
+        vim.fn.bufload(second_buf)
+
+        -- Attach the client to both buffers.
+        vim.api.nvim_win_set_buf(0, second_buf)
+        vim.lsp.start({ name = 'dummy', cmd = _G.server.cmd })
+
+        vim.lsp.diagnostic.on_diagnostic(nil, {
+          kind = 'full',
+          relatedDocuments = {
+            [fake_uri_2] = {
+              kind = 'full',
+              resultId = 'spongebob',
+              items = {
+                {
+                  range = _G.make_range(4, 4, 4, 4),
+                  message = 'related bad!',
+                },
+              },
+            },
+          },
+          items = {},
+        }, {
+          params = {
+            textDocument = { uri = fake_uri },
+          },
+          uri = fake_uri,
+          client_id = client_id,
+          bufnr = diagnostic_bufnr,
+        }, {})
+
+        vim.api.nvim_exec_autocmds('LspNotify', {
+          buffer = second_buf,
+          data = {
+            method = 'textDocument/didChange',
+            client_id = client_id,
+          },
+        })
+
+        return vim.diagnostic.get(diagnostic_bufnr),
+          vim.diagnostic.get(second_buf),
+          _G.params.previousResultId
+      end)
+      eq(0, #diagnostics)
+      eq(1, #related_diagnostics)
+      eq('related bad!', related_diagnostics[1].message)
+      eq('spongebob', relatedPreviousResultId)
     end)
   end)
 end)

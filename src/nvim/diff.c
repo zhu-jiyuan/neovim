@@ -28,8 +28,8 @@
 #include "nvim/diff.h"
 #include "nvim/drawscreen.h"
 #include "nvim/errors.h"
-#include "nvim/eval.h"
 #include "nvim/eval/typval.h"
+#include "nvim/eval/vars.h"
 #include "nvim/ex_cmds.h"
 #include "nvim/ex_cmds_defs.h"
 #include "nvim/ex_docmd.h"
@@ -95,10 +95,11 @@ static bool diff_need_update = false;  // ex_diffupdate needs to be called
 #define ALL_WHITE_DIFF (DIFF_IWHITE | DIFF_IWHITEALL | DIFF_IWHITEEOL)
 #define ALL_INLINE (DIFF_INLINE_NONE | DIFF_INLINE_SIMPLE | DIFF_INLINE_CHAR | DIFF_INLINE_WORD)
 #define ALL_INLINE_DIFF (DIFF_INLINE_CHAR | DIFF_INLINE_WORD)
-static int diff_flags = DIFF_INTERNAL | DIFF_FILLER | DIFF_CLOSE_OFF;
+static int diff_flags = DIFF_INTERNAL | DIFF_FILLER | DIFF_CLOSE_OFF
+                        | DIFF_LINEMATCH | DIFF_INLINE_CHAR;
 
-static int diff_algorithm = 0;
-static int linematch_lines = 0;
+static int diff_algorithm = XDF_INDENT_HEURISTIC;
+static int linematch_lines = 40;
 
 #define LBUFLEN 50               // length of line in diff file
 
@@ -142,9 +143,7 @@ typedef enum {
   DIFF_NONE,
 } diffstyle_T;
 
-#ifdef INCLUDE_GENERATED_DECLARATIONS
-# include "diff.c.generated.h"
-#endif
+#include "diff.c.generated.h"
 
 #define FOR_ALL_DIFFBLOCKS_IN_TAB(tp, dp) \
   for ((dp) = (tp)->tp_first_diff; (dp) != NULL; (dp) = (dp)->df_next)
@@ -875,7 +874,7 @@ static int diff_write(buf_T *buf, diffin_T *din, linenr_T start, linenr_T end)
   cmdmod.cmod_flags = save_cmod_flags;
   free_string_option(buf->b_p_ff);
   buf->b_p_ff = save_ff;
-  buf->b_ml.ml_flags = save_ml_flags;
+  buf->b_ml.ml_flags = (buf->b_ml.ml_flags & ~ML_EMPTY) | (save_ml_flags & ML_EMPTY);
   return r;
 }
 
@@ -2053,7 +2052,9 @@ static void calculate_topfill_and_topline(const int fromidx, const int toidx, co
 
   // move the same amount of virtual lines in the target buffer to find the
   // cursor's line number
-  int curlinenum_to = thistopdiff->df_lnum[toidx];
+  int curlinenum_to
+    = thistopdiff != NULL  // this should not be null, but just for safety
+      ? thistopdiff->df_lnum[toidx] : 1;
 
   int virt_lines_left = virtual_lines_passed;
   curdif = thistopdiff;
@@ -2467,7 +2468,6 @@ static int diff_cmp(char *s1, char *s2)
 void diff_set_topline(win_T *fromwin, win_T *towin)
 {
   buf_T *frombuf = fromwin->w_buffer;
-  linenr_T lnum = fromwin->w_topline;
 
   int fromidx = diff_buf_idx(frombuf, curtab);
   if (fromidx == DB_COUNT) {
@@ -2479,6 +2479,7 @@ void diff_set_topline(win_T *fromwin, win_T *towin)
     // update after a big change
     ex_diffupdate(NULL);
   }
+  linenr_T lnum = fromwin->w_topline;
   towin->w_topfill = 0;
 
   // search for a change that includes "lnum" in the list of diffblocks.
@@ -2553,8 +2554,13 @@ static int parse_diffanchors(bool check_only, buf_T *buf, linenr_T *anchors, int
         break;
       }
     }
-    if (bufwin == NULL) {
-      return FAIL;  // should not really happen
+    if (bufwin == NULL && *dia != NUL) {
+      // The buffer is hidden. Currently this is not supported due to the
+      // edge cases of needing to decide if an address is window-specific
+      // or not. We could add more checks in the future so we can detect
+      // whether an address relies on curwin to make this more fleixble.
+      emsg(_(e_diff_anchors_with_hidden_windows));
+      return FAIL;
     }
   }
 
@@ -3092,6 +3098,11 @@ static void diff_find_change_inline_diff(diff_T *dp)
   diff_T *orig_diff = curtab->tp_first_diff;
   curtab->tp_first_diff = NULL;
 
+  // diff_read() also uses curtab->tp_diffbuf to determine what's an active
+  // buffer
+  buf_T *(orig_diffbuf[DB_COUNT]);
+  memcpy(orig_diffbuf, curtab->tp_diffbuf, sizeof(orig_diffbuf));
+
   garray_T linemap[DB_COUNT];
   garray_T file1_str;
   garray_T file2_str;
@@ -3118,8 +3129,12 @@ static void diff_find_change_inline_diff(diff_T *dp)
       continue;  // skip buffer that isn't loaded
     }
     if (dp->df_count[i] == 0) {
-      continue;  // skip buffer that don't have any texts in this block
+      // skip buffers that don't have any texts in this block so we don't
+      // end up marking the entire block as modified in multi-buffer diff
+      curtab->tp_diffbuf[i] = NULL;
+      continue;
     }
+
     if (file1_idx == -1) {
       file1_idx = i;
     }
@@ -3297,7 +3312,7 @@ static void diff_find_change_inline_diff(diff_T *dp)
   for (; new_diff != NULL; new_diff = new_diff->df_next) {
     diffline_change_T change = { 0 };
     for (int i = 0; i < DB_COUNT; i++) {
-      if (new_diff->df_lnum[i] == 0) {
+      if (new_diff->df_lnum[i] <= 0) {  // should never be < 0. Checking just for safety
         continue;
       }
       linenr_T diff_lnum = new_diff->df_lnum[i] - 1;  // use zero-index
@@ -3334,6 +3349,7 @@ done:
 
   diff_clear(curtab);
   curtab->tp_first_diff = orig_diff;
+  memcpy(curtab->tp_diffbuf, orig_diffbuf, sizeof(orig_diffbuf));
 
   ga_clear(&file1_str);
   ga_clear(&file2_str);
@@ -3801,7 +3817,7 @@ static void diffgetput(const int addr_count, const int idx_cur, const int idx_fr
       for (int i = 0; i < count; i++) {
         // remember deleting the last line of the buffer
         buf_empty = curbuf->b_ml.ml_line_count == 1;
-        if (ml_delete(lnum, false) == OK) {
+        if (ml_delete(lnum) == OK) {
           added--;
         }
       }
@@ -3822,7 +3838,7 @@ static void diffgetput(const int addr_count, const int idx_cur, const int idx_fr
           // which results in inaccurate reporting of the byte count of
           // previous contents in buffer-update events.
           buf_empty = false;
-          ml_delete(2, false);
+          ml_delete(2);
         }
       }
       linenr_T new_count = dp->df_count[idx_to] + added;
